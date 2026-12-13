@@ -2,6 +2,7 @@ using Csomagkuldo.Data;
 using Csomagkuldo.Enums;
 using Csomagkuldo.Models;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 
 namespace Csomagkuldo.Services;
 
@@ -28,7 +29,48 @@ public class PackageService
         return (package, courier, null);
     }
 
-    public void AssignPackage(Package package, int courierId, CourierTaskType taskType, DateTime assignedAt)
+    public async Task<(int? RecipientId, string? Error)> FindRecipient(
+        string email, string address, Package? currentPackage = null)
+    {
+        string normalizedEmail = email.Trim().ToUpperInvariant();
+        string normalizedAddress = address.Trim().ToUpperInvariant();
+        if (currentPackage?.RecipientId != null &&
+            currentPackage.RecipientEmail?.Trim().ToUpperInvariant() == normalizedEmail &&
+            currentPackage.RecipientAddress.Trim().ToUpperInvariant() == normalizedAddress)
+        {
+            return (currentPackage.RecipientId, null);
+        }
+
+        var recipientIds = await _context.Users
+            .Where(user => user.IsActive && user.Email != null &&
+                user.Email.Trim().ToUpper() == normalizedEmail &&
+                user.Address.Trim().ToUpper() == normalizedAddress)
+            .Select(user => user.Id).Take(2).ToListAsync();
+        if (recipientIds.Count > 1)
+        {
+            return (null, "A címzett e-mail-címével és címével több felhasználó található. Ellenőrizd az adatokat!");
+        }
+        return (recipientIds.Count == 1 ? recipientIds[0] : null, null);
+    }
+
+    public async Task<int?> GetCurrentUserId(ClaimsPrincipal user)
+    {
+        if (!int.TryParse(user.FindFirst("id")?.Value, out int userId) || userId <= 0)
+        {
+            return null;
+        }
+
+        bool userExists = await _context.Users.AnyAsync(item => item.Id == userId && item.IsActive);
+        if (!userExists)
+        {
+            return null;
+        }
+
+        return userId;
+    }
+
+    public void AssignPackage(Package package, int courierId, CourierTaskType taskType, DateTime assignedAt,
+        int? changedByUserId)
     {
         package.CourierId = courierId;
         _context.CourierTasks.Add(new CourierTask
@@ -42,17 +84,20 @@ public class PackageService
         PackageStatus status = taskType == CourierTaskType.Pickup
             ? PackageStatus.AssignedForPickup
             : PackageStatus.AssignedForDelivery;
-        SetPackageStatus(package, status, courierId, assignedAt);
+        SetPackageStatus(package, status, courierId, assignedAt, changedByUserId);
     }
 
-    public void SetPackageStatus(Package package, PackageStatus status, int courierId, DateTime changedAt)
+    public void SetPackageStatus(Package package, PackageStatus status, int? courierId, DateTime changedAt,
+        int? changedByUserId, string? description = null)
     {
         package.CurrentStatus = status;
         _context.PackageStatuses.Add(new PackageStatusHistory
         {
             Package = package,
             CourierId = courierId,
+            ChangedByUserId = changedByUserId,
             Status = status,
+            Description = description,
             ChangedAt = changedAt
         });
     }

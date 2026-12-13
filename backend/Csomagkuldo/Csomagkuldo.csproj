@@ -19,6 +19,15 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="PDFsharp" Version="6.2.0" />
+    <PackageReference Include="QRCoder" Version="1.8.0" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.14" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/gpd-logo-bw.png" LogicalName="Csomagkuldo.Assets.gpd-logo-bw.png" />
+    <EmbeddedResource Include="Assets/Bungee-Regular.ttf" LogicalName="Csomagkuldo.Assets.Bungee-Regular.ttf" />
+    <None Update="Assets/OFL-Bungee.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

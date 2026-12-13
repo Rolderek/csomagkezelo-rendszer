@@ -17,6 +17,9 @@ namespace Csomagkuldo.Models
 
         public CourierCar? CourierCar { get; set; }
 
+        public List<Package> CreatedPackages { get; set; }
+            = new List<Package>();
+
         public List<Package> SentPackages { get; set; }
             = new List<Package>();
 
@@ -29,7 +32,13 @@ namespace Csomagkuldo.Models
         public List<CourierTask> CourierTasks { get; set; }
             = new List<CourierTask>();
 
+        public List<CourierTask> StartedCourierTasks { get; set; }
+            = new List<CourierTask>();
+
         public List<PackageStatusHistory> PackageStatusChanges { get; set; }
+            = new List<PackageStatusHistory>();
+
+        public List<PackageStatusHistory> PerformedStatusChanges { get; set; }
             = new List<PackageStatusHistory>();
     }
 }

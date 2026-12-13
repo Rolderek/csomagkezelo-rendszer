@@ -11,7 +11,11 @@ namespace Csomagkuldo.Models
 
         public int? CourierId { get; set; }
 
+        public int? ChangedByUserId { get; set; }
+
         public PackageStatus Status { get; set; }
+
+        public string? Description { get; set; }
 
         public DateTime ChangedAt { get; set; }
             = DateTime.UtcNow;
@@ -23,5 +27,9 @@ namespace Csomagkuldo.Models
         [ForeignKey("CourierId")]
         [InverseProperty("PackageStatusChanges")]
         public User? Courier { get; set; }
+
+        [ForeignKey("ChangedByUserId")]
+        [InverseProperty("PerformedStatusChanges")]
+        public User? ChangedByUser { get; set; }
     }
 }

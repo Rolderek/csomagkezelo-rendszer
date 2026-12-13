@@ -1,113 +1,47 @@
-import { useMemo } from "react";
-import {
-  AppBar,
-  Avatar,
-  Container,
-  Box,
-  Button,
-  Toolbar,
-  Typography,
-} from "@mui/material";
+import { Box, Button, Container, Stack, Typography } from "@mui/material";
 import { Link, useLocation } from "react-router";
-import PersonIcon from "@mui/icons-material/Person";
-
 import { useAuth } from "../provider/AuthContext";
-import LogoutBtn from "./LogoutBtn";
 import { allPages } from "../pages/pages";
-import { ROLES } from "../constants/constants";
+import { roleLabels } from "../utils/display";
 
-const Navigation = () => {
+export default function Navigation() {
+  const { user, isAuthenticated, hasSession, logOut } = useAuth();
   const location = useLocation();
-  const { user, isAuthenticated } = useAuth();
-  const homePage = allPages.find((page) => page.path === "/");
-
-  const navPages = useMemo(() => {
-    const currentRole = user?.role || ROLES.GUEST;
-    return allPages.filter(
-      (page) => page.showInNavbar && page.roles.includes(currentRole),
-    );
-  }, [user]);
-
+  const role = isAuthenticated ? user.role : "Guest";
   return (
-    <AppBar
-      position="sticky"
-      elevation={2}
-      sx={{
-        backgroundColor: "rgba(245, 245, 245, 0.8)",
-        backdropFilter: "blur(10px)",
-      }}
-    >
-      <Container maxWidth="xl">
-        <Toolbar
-          variant="dense"
-          disableGutters
-          sx={{
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            py: 0.5,
-            gap: 1,
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-            <Button
-              component={Link}
-              to={homePage?.path || "/"}
-              sx={{
-                my: 0.5,
-                color: "primary.main",
-                fontWeight: 800,
-              }}
-            >
-              Pannon Post
-            </Button>
+    <Box component="header" sx={{
+      color: "#fff3fa",
+      bgcolor: "#321941",
+      backgroundImage: "linear-gradient(112deg, #271538, #492052 62%, #792955)",
+      borderBottom: "3px solid #d43e86",
+      "--focus-ring": "#ffd1ed",
+    }}>
+      <Container maxWidth="xl" sx={{ py: { xs: 1.5, sm: 2 } }}>
+        <Stack direction="row" sx={{ alignItems: "center", flexWrap: "wrap", gap: 1.5 }}>
+          <Box component={Link} to="/" aria-label="Grand Package Delivery – Kezdőlap" sx={{ display: "flex", alignItems: "center", gap: 1, color: "inherit", textDecoration: "none" }}>
+            <Box component="img" src="/grand-package-delivery-logo.png" alt="" sx={{ width: { xs: 68, sm: 84 }, height: { xs: 45, sm: 56 }, objectFit: "contain" }} />
+            <Typography component="span" sx={{ fontSize: "1.25rem", fontWeight: 700, letterSpacing: ".06em" }}>GPD</Typography>
           </Box>
-
-          <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-            {isAuthenticated && (
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                <Avatar
-                  sx={{
-                    width: 32,
-                    height: 32,
-                    bgcolor: "primary.main",
-                    fontSize: 16,
-                  }}
-                >
-                  <PersonIcon fontSize="small" />
-                </Avatar>
-                <Typography
-                  variant="body2"
-                  sx={{ color: "text.primary", fontWeight: 600 }}
-                >
-                  {user?.firstName}
-                </Typography>
-              </Box>
-            )}
-            <LogoutBtn />
-          </Box>
-          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
-            {navPages.map((page) => (
-              <Button
-                key={page.name}
-                component={Link}
-                to={page.path}
+          <Typography variant="body2" sx={{ color: "#f2d9ec", flex: { xs: 1, sm: "0 1 auto" }, minWidth: 0, overflowWrap: "anywhere" }}>{isAuthenticated ? `${user.firstName || user.userName || "Felhasználó"} – ${roleLabels[role] || role}` : "Vendég"}</Typography>
+          {hasSession && <Button onClick={logOut} size="small" sx={{ color: "inherit", flexShrink: 0, ml: "auto" }}>Kijelentkezés</Button>}
+        </Stack>
+        <Stack component="nav" aria-label="Fő navigáció" direction="row" sx={{ flexWrap: "wrap", gap: 1, mt: 1.25 }}>
+          {allPages.filter((page) => page.showInNavbar && page.roles.includes(role)).map((page) => {
+            const active = location.pathname === page.path;
+            return (
+              <Button key={page.id} component={Link} to={page.path} size="small" aria-current={active ? "page" : undefined}
                 sx={{
-                  my: 0.5,
-                  color:
-                    location.pathname === page.path
-                      ? "primary.main"
-                      : "text.primary",
-                  fontWeight: location.pathname === page.path ? 800 : 500,
-                }}
-              >
+                  px: 1.5, py: 0.75,
+                  color: active ? "#321941" : "#fff3fa",
+                  bgcolor: active ? "#f5c5df" : "rgba(255,255,255,.09)",
+                  "&:hover": { bgcolor: active ? "#ffd6e9" : "rgba(255,255,255,.18)" },
+                }}>
                 {page.name}
               </Button>
-            ))}{" "}
-          </Box>
-        </Toolbar>
+            );
+          })}
+        </Stack>
       </Container>
-    </AppBar>
+    </Box>
   );
-};
-
-export default Navigation;
+}

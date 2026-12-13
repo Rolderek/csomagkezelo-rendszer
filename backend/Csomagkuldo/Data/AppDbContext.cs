@@ -26,6 +26,12 @@ namespace Csomagkuldo.Data
         {
             base.OnModelCreating(modelBuilder);
 
+            modelBuilder.Entity<User>().HasIndex(user => user.NormalizedEmail).IsUnique();
+
+            modelBuilder.Entity<PackageStatusHistory>().Property(item => item.Description).HasMaxLength(300);
+            modelBuilder.Entity<CourierTask>().Property(task => task.FailureReason).HasMaxLength(300);
+            modelBuilder.Entity<CourierTask>().Property(task => task.Result).HasConversion<string>();
+
             modelBuilder.Entity<Package>().Property(p => p.TrackingNumber).HasMaxLength(36);
             modelBuilder.Entity<Package>().HasIndex(p => p.TrackingNumber).IsUnique();
             modelBuilder.Entity<Package>().Property(p => p.SenderPhoneNumber).HasMaxLength(30);
@@ -38,6 +44,18 @@ namespace Csomagkuldo.Data
                 .HasOne(package => package.ShippingFee)
                 .WithMany(fee => fee.Packages)
                 .HasForeignKey(package => package.ShippingFeeId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<Package>()
+                .HasOne(package => package.CreatedByUser)
+                .WithMany(user => user.CreatedPackages)
+                .HasForeignKey(package => package.CreatedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<PackageStatusHistory>()
+                .HasOne(history => history.ChangedByUser)
+                .WithMany(user => user.PerformedStatusChanges)
+                .HasForeignKey(history => history.ChangedByUserId)
                 .OnDelete(DeleteBehavior.Restrict);
 
             modelBuilder.Entity<ShippingFee>().Property(fee => fee.Type).HasMaxLength(10);
@@ -55,6 +73,7 @@ namespace Csomagkuldo.Data
                 new ShippingFee { Id = 3, Type = ShippingFeeType.Large, MaxSize = "L", RegisteredPrice = 4000, UnregisteredPrice = 4000 });
 
             modelBuilder.Entity<CourierCar>().Property(car => car.LicensePlate).HasMaxLength(20);
+            modelBuilder.Entity<CourierCar>().Property(car => car.IsActive).HasDefaultValue(true);
             modelBuilder.Entity<CourierCar>().Property(car => car.Manufacturer).HasMaxLength(100);
             modelBuilder.Entity<CourierCar>().Property(car => car.Model).HasMaxLength(100);
             modelBuilder.Entity<CourierCar>().HasIndex(car => car.LicensePlate).IsUnique();
@@ -71,6 +90,12 @@ namespace Csomagkuldo.Data
                 .HasOne(task => task.Courier)
                 .WithMany(user => user.CourierTasks)
                 .HasForeignKey(task => task.CourierId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<CourierTask>()
+                .HasOne(task => task.StartedByUser)
+                .WithMany(user => user.StartedCourierTasks)
+                .HasForeignKey(task => task.StartedByUserId)
                 .OnDelete(DeleteBehavior.Restrict);
         }
     }

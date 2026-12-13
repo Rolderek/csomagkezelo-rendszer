@@ -19,6 +19,7 @@ public class CourierCarDTO
     public int? Year { get; set; }
 
     public bool? IsActive { get; set; }
+    public bool? IsCourierActive { get; set; }
     public int? UsedCapacity { get; set; }
     public int? FreeCapacity { get; set; }
 }

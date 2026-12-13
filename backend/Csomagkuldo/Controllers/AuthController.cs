@@ -30,9 +30,10 @@ namespace Csomagkuldo.Controllers
         {
             string userName = dto.UserName.Trim();
             string email = dto.Email.Trim();
+            string normalizedEmail = email.ToUpperInvariant();
             if (await _context.Users.AnyAsync(user => user.UserName == userName))
                 return BadRequest("Ez a felhasználónév már létezik!");
-            if (await _context.Users.AnyAsync(user => user.Email == email))
+            if (await _context.Users.AnyAsync(user => user.NormalizedEmail == normalizedEmail))
             {
                 return BadRequest("Ez az Email cím már létezik!");
             }
@@ -40,10 +41,11 @@ namespace Csomagkuldo.Controllers
             {
                 UserName = userName,
                 NormalizedUserName = userName.ToUpperInvariant(),
+                SecurityStamp = Guid.NewGuid().ToString(),
                 LastName = dto.LastName ?? string.Empty,
                 FirstName = dto.FirstName ?? string.Empty,
                 Email = email,
-                NormalizedEmail = email.ToUpperInvariant(),
+                NormalizedEmail = normalizedEmail,
                 Address = dto.Address ?? string.Empty,
                 PhoneNumber = dto.PhoneNumber ?? string.Empty
             };
@@ -68,6 +70,17 @@ namespace Csomagkuldo.Controllers
             {
                 return Unauthorized("Hibás jelszó!");
             }
+            if (string.IsNullOrWhiteSpace(user.SecurityStamp))
+            {
+                string stamp = Guid.NewGuid().ToString();
+                await _context.Users.Where(item => item.Id == user.Id && item.SecurityStamp == user.SecurityStamp)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.SecurityStamp, stamp));
+                await _context.Entry(user).ReloadAsync();
+                if (!user.IsActive)
+                {
+                    return Unauthorized("A bejelentkezés ezzel a felhasználóval nem engedélyezett.");
+                }
+            }
             return Ok(new { token = TokenGenerate(user) });
         }
 
@@ -80,6 +93,7 @@ namespace Csomagkuldo.Controllers
         new Claim("id", user.Id.ToString()),
         new Claim("firstName", user.FirstName),
         new Claim("role", user.Role.ToString()),
+        new Claim("securityStamp", user.SecurityStamp!),
         new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
     };
 

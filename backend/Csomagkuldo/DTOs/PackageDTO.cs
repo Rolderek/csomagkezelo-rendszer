@@ -7,6 +7,13 @@ public class PackageDTO
 {
     public int? Id { get; set; }
     public string? TrackingNumber { get; set; }
+    public int? SenderId { get; set; }
+    public int? RecipientId { get; set; }
+    public int? CreatedByUserId { get; set; }
+    public bool? OnBehalfOfCustomer { get; set; }
+    public bool? IsArchived { get; set; }
+    public bool? CanEdit { get; set; }
+    public string? LabelPdf { get; set; }
 
     [StringLength(150)]
     public string? SenderName { get; set; }

@@ -22,29 +22,29 @@ export default function CourierAssignmentDialog({ selection, couriers, busy, err
   const item = selection.package;
   const space = getPackageSpace(item.size);
   const choices = couriers.filter((courier) => courier.id !== item.courierId);
-  const canSave = !!courierId && !busy && !checking && !!capacity?.isActive &&
+  const canSave = !!courierId && !busy && !checking && !!capacity?.isActive && !!capacity?.isCourierActive &&
     space > 0 && capacity.freeCapacity >= space;
 
   useEffect(() => {
-    if (!courierId) return;
+    if (!courierId) { return; }
     let cancelled = false;
     getCourierCapacity(courierId)
-      .then((value) => { if (!cancelled) setCapacity(value); })
-      .catch((error) => { if (!cancelled) setCapacityError(error.message); })
-      .finally(() => { if (!cancelled) setChecking(false); });
+      .then((value) => { if (!cancelled) { setCapacity(value); } })
+      .catch((error) => { if (!cancelled) { setCapacityError(error.message); } })
+      .finally(() => { if (!cancelled) { setChecking(false); } });
     return () => { cancelled = true; };
   }, [courierId]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) { return; }
     let cancelled = false;
     couriers.filter((courier) => courier.id !== item.courierId).forEach((courier) => {
       getCourierCapacity(courier.id)
         .then((data) => {
-          if (!cancelled) setCapacityList((list) => ({ ...list, [courier.id]: { data } }));
+          if (!cancelled) { setCapacityList((list) => ({ ...list, [courier.id]: { data } })); }
         })
         .catch((error) => {
-          if (!cancelled) setCapacityList((list) => ({ ...list, [courier.id]: { error: error.message } }));
+          if (!cancelled) { setCapacityList((list) => ({ ...list, [courier.id]: { error: error.message } })); }
         });
     });
     return () => { cancelled = true; };
@@ -59,11 +59,11 @@ export default function CourierAssignmentDialog({ selection, couriers, busy, err
 
   function submit(event) {
     event.preventDefault();
-    if (canSave) onConfirm(courierId);
+    if (canSave) { onConfirm(courierId); }
   }
 
   return (
-    <Dialog open fullWidth maxWidth="sm" onClose={() => { if (!busy) onClose(); }} aria-labelledby="courier-dialog-title">
+    <Dialog open fullWidth maxWidth="sm" onClose={() => { if (!busy) { onClose(); } }} aria-labelledby="courier-dialog-title">
       <Box component="form" onSubmit={submit}>
         <DialogTitle id="courier-dialog-title">{titles[selection.kind]}</DialogTitle>
         <DialogContent>
@@ -82,9 +82,9 @@ export default function CourierAssignmentDialog({ selection, couriers, busy, err
               {choices.map((courier) => {
                 const info = capacityList[courier.id];
                 let label = "Betöltés…";
-                if (info?.data) label = `${info.data.freeCapacity} helyegység szabad`;
-                if (info?.data && !info.data.isActive) label = "Inaktív futár";
-                if (info?.error) label = "Nem érhető el";
+                if (info?.data) { label = `${info.data.freeCapacity} helyegység szabad`; }
+                if (info?.data && (!info.data.isActive || !info.data.isCourierActive)) { label = "Inaktív autó vagy futár"; }
+                if (info?.error) { label = "Nem érhető el"; }
                 return (
                   <MenuItem key={courier.id} value={courier.id} aria-label={getCourierName(couriers, courier.id)}
                     aria-describedby={`courier-capacity-${courier.id}`} sx={{ gap: 2, justifyContent: "space-between" }}>
@@ -101,7 +101,7 @@ export default function CourierAssignmentDialog({ selection, couriers, busy, err
             {capacity && (
               <Alert severity={canSave ? "info" : "warning"}>
                 Szabad hely: {capacity.freeCapacity} / {capacity.capacity} helyegység.
-                {!capacity.isActive ? " A futár már nem aktív." : capacity.freeCapacity < space ? " A csomag nem fér be az autóba." : ""}
+                {!capacity.isActive || !capacity.isCourierActive ? " Az autó vagy a futár már nem aktív." : capacity.freeCapacity < space ? " A csomag nem fér be az autóba." : ""}
               </Alert>
             )}
           </Stack>

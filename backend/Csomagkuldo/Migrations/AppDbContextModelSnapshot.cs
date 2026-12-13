@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Csomagkuldo.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -36,6 +36,11 @@ namespace Csomagkuldo.Migrations
                     b.Property<int?>("CourierId")
                         .IsConcurrencyToken()
                         .HasColumnType("int");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
 
                     b.Property<string>("LicensePlate")
                         .IsRequired()
@@ -81,15 +86,31 @@ namespace Csomagkuldo.Migrations
                     b.Property<DateTime>("AssignmentTime")
                         .HasColumnType("datetime2");
 
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<int>("CourierId")
                         .IsConcurrencyToken()
                         .HasColumnType("int");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
 
                     b.Property<bool>("IsLocked")
                         .IsConcurrencyToken()
                         .HasColumnType("bit");
 
                     b.Property<int>("PackageId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Result")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("StartedByUserId")
                         .HasColumnType("int");
 
                     b.Property<string>("Status")
@@ -106,6 +127,8 @@ namespace Csomagkuldo.Migrations
                     b.HasIndex("CourierId");
 
                     b.HasIndex("PackageId");
+
+                    b.HasIndex("StartedByUserId");
 
                     b.ToTable("CourierTasks");
                 });
@@ -125,10 +148,16 @@ namespace Csomagkuldo.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("int");
+
                     b.Property<string>("CurrentStatus")
                         .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsArchived")
+                        .HasColumnType("bit");
 
                     b.Property<bool>("IsPaid")
                         .HasColumnType("bit");
@@ -199,6 +228,8 @@ namespace Csomagkuldo.Migrations
 
                     b.HasIndex("CourierId");
 
+                    b.HasIndex("CreatedByUserId");
+
                     b.HasIndex("RecipientId");
 
                     b.HasIndex("SenderId");
@@ -225,8 +256,15 @@ namespace Csomagkuldo.Migrations
                     b.Property<DateTime>("ChangedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int?>("ChangedByUserId")
+                        .HasColumnType("int");
+
                     b.Property<int?>("CourierId")
                         .HasColumnType("int");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
 
                     b.Property<int>("PackageId")
                         .HasColumnType("int");
@@ -236,6 +274,8 @@ namespace Csomagkuldo.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ChangedByUserId");
 
                     b.HasIndex("CourierId");
 
@@ -387,7 +427,9 @@ namespace Csomagkuldo.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("NormalizedEmail")
-                        .HasDatabaseName("EmailIndex");
+                        .IsUnique()
+                        .HasDatabaseName("EmailIndex")
+                        .HasFilter("[NormalizedEmail] IS NOT NULL");
 
                     b.HasIndex("NormalizedUserName")
                         .IsUnique()
@@ -510,9 +552,16 @@ namespace Csomagkuldo.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("Csomagkuldo.Models.User", "StartedByUser")
+                        .WithMany("StartedCourierTasks")
+                        .HasForeignKey("StartedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Courier");
 
                     b.Navigation("Package");
+
+                    b.Navigation("StartedByUser");
                 });
 
             modelBuilder.Entity("Csomagkuldo.Models.Package", b =>
@@ -520,6 +569,11 @@ namespace Csomagkuldo.Migrations
                     b.HasOne("Csomagkuldo.Models.User", "Courier")
                         .WithMany("AssignedPackages")
                         .HasForeignKey("CourierId");
+
+                    b.HasOne("Csomagkuldo.Models.User", "CreatedByUser")
+                        .WithMany("CreatedPackages")
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Csomagkuldo.Models.User", "Recipient")
                         .WithMany("ReceivedPackages")
@@ -536,6 +590,8 @@ namespace Csomagkuldo.Migrations
 
                     b.Navigation("Courier");
 
+                    b.Navigation("CreatedByUser");
+
                     b.Navigation("Recipient");
 
                     b.Navigation("Sender");
@@ -545,6 +601,11 @@ namespace Csomagkuldo.Migrations
 
             modelBuilder.Entity("Csomagkuldo.Models.PackageStatusHistory", b =>
                 {
+                    b.HasOne("Csomagkuldo.Models.User", "ChangedByUser")
+                        .WithMany("PerformedStatusChanges")
+                        .HasForeignKey("ChangedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Csomagkuldo.Models.User", "Courier")
                         .WithMany("PackageStatusChanges")
                         .HasForeignKey("CourierId");
@@ -554,6 +615,8 @@ namespace Csomagkuldo.Migrations
                         .HasForeignKey("PackageId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("ChangedByUser");
 
                     b.Navigation("Courier");
 
@@ -607,11 +670,17 @@ namespace Csomagkuldo.Migrations
 
                     b.Navigation("CourierTasks");
 
+                    b.Navigation("CreatedPackages");
+
                     b.Navigation("PackageStatusChanges");
+
+                    b.Navigation("PerformedStatusChanges");
 
                     b.Navigation("ReceivedPackages");
 
                     b.Navigation("SentPackages");
+
+                    b.Navigation("StartedCourierTasks");
                 });
 #pragma warning restore 612, 618
         }

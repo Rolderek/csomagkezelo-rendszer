@@ -41,4 +41,11 @@
         InProgress,
         Completed
     }
+
+    public enum CourierTaskResult
+    {
+        Succeeded,
+        Failed,
+        Transferred
+    }
 }

@@ -23,8 +23,12 @@ namespace Csomagkuldo.Models
 
         public bool IsPaid { get; set; } = false;
 
+        public bool IsArchived { get; set; }
+
         public int? ShippingFeeId { get; set; }
         public int? ShippingCost { get; set; }
+
+        public int? CreatedByUserId { get; set; }
 
         public int? SenderId { get; set; }
 
@@ -50,6 +54,10 @@ namespace Csomagkuldo.Models
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         public ShippingFee? ShippingFee { get; set; }
+
+        [ForeignKey("CreatedByUserId")]
+        [InverseProperty("CreatedPackages")]
+        public User? CreatedByUser { get; set; }
 
         [ForeignKey("SenderId")]
         [InverseProperty("SentPackages")]

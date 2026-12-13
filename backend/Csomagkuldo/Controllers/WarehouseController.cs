@@ -32,8 +32,8 @@ public class WarehouseController : ControllerBase
     public async Task<IActionResult> GetUnassignedPrebookedPackages()
     {
         var packages = _context.Packages.AsNoTracking()
-            .Where(p => p.CurrentStatus == PackageStatus.PreBooked && p.CourierId == null &&
-                !p.CourierTasks.Any(task => task.Status != CourierTaskStatus.Completed));
+            .Where(package => !package.IsArchived && package.CurrentStatus == PackageStatus.PreBooked && package.CourierId == null &&
+                !package.CourierTasks.Any(task => task.Status != CourierTaskStatus.Completed));
         var result = await GetWarehousePackageList(packages);
         return Ok(result);
     }
@@ -43,7 +43,8 @@ public class WarehouseController : ControllerBase
     public async Task<IActionResult> GetWarehousePackages()
     {
         var packages = _context.Packages.AsNoTracking()
-            .Where(p => p.CurrentStatus == PackageStatus.AtWarehouse || p.CurrentStatus == PackageStatus.AssignedForDelivery);
+            .Where(package => !package.IsArchived &&
+                (package.CurrentStatus == PackageStatus.AtWarehouse || package.CurrentStatus == PackageStatus.AssignedForDelivery));
         var result = await GetWarehousePackageList(packages);
         return Ok(result);
     }
@@ -53,8 +54,8 @@ public class WarehouseController : ControllerBase
     public async Task<IActionResult> GetUnassignedWarehousePackages()
     {
         var packages = _context.Packages.AsNoTracking()
-            .Where(p => p.CurrentStatus == PackageStatus.AtWarehouse && p.CourierId == null &&
-                !p.CourierTasks.Any(task => task.Status != CourierTaskStatus.Completed));
+            .Where(package => !package.IsArchived && package.CurrentStatus == PackageStatus.AtWarehouse && package.CourierId == null &&
+                !package.CourierTasks.Any(task => task.Status != CourierTaskStatus.Completed));
         var result = await GetWarehousePackageList(packages);
         return Ok(result);
     }
@@ -65,12 +66,12 @@ public class WarehouseController : ControllerBase
     public async Task<IActionResult> GetAssignedPackages()
     {
         var packages = _context.Packages.AsNoTracking()
-            .Where(p => p.CourierId != null &&
-                (p.CurrentStatus == PackageStatus.AssignedForPickup ||
-                 p.CurrentStatus == PackageStatus.InTransitToWarehouse ||
-                 p.CurrentStatus == PackageStatus.AssignedForDelivery ||
-                 p.CurrentStatus == PackageStatus.OutForDelivery ||
-                 p.CurrentStatus == PackageStatus.FailedDelivery));
+            .Where(package => !package.IsArchived && package.CourierId != null &&
+                (package.CurrentStatus == PackageStatus.AssignedForPickup ||
+                 package.CurrentStatus == PackageStatus.InTransitToWarehouse ||
+                 package.CurrentStatus == PackageStatus.AssignedForDelivery ||
+                 package.CurrentStatus == PackageStatus.OutForDelivery ||
+                 package.CurrentStatus == PackageStatus.FailedDelivery));
         return Ok(await GetWarehousePackageList(packages));
     }
 
@@ -78,15 +79,37 @@ public class WarehouseController : ControllerBase
     [HttpPut("{packageid}/assignforpickup")]
     public async Task<IActionResult> AssignCourierToPackage(int packageid, [FromBody] PackageDTO courierdto)
     {
-        if (courierdto.CourierId == null) return BadRequest("Adj meg egy érvényes futárazonosítót!");
+        int? currentUserId = await _packageService.GetCurrentUserId(User);
+        if (currentUserId == null)
+        {
+            return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
+        }
+
+        if (courierdto.CourierId == null)
+        {
+            return BadRequest("Adj meg egy érvényes futárazonosítót!");
+        }
         await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var result = await _packageService.GetPackageAndCourier(packageid, courierdto.CourierId.Value);
-        if (result.Error != null) return NotFound(result.Error);
+        if (result.Error != null)
+        {
+            return NotFound(result.Error);
+        }
 
         var package = result.Package!;
         var courier = result.Courier!;
-        if (courier.Role != UserRole.Courier) return BadRequest("A kiválasztott felhasználó nem futár!");
-        if (!courier.IsActive) return BadRequest("Inaktív futárhoz nem rendelhető új feladat!");
+        if (package.IsArchived)
+        {
+            return Conflict("Archivált csomag nem osztható ki.");
+        }
+        if (courier.Role != UserRole.Courier)
+        {
+            return BadRequest("A kiválasztott felhasználó nem futár!");
+        }
+        if (!courier.IsActive)
+        {
+            return BadRequest("Inaktív futárhoz nem rendelhető új feladat!");
+        }
 
         var activeTask = await _context.CourierTasks.FirstOrDefaultAsync(task =>
             task.PackageId == packageid && task.Status != CourierTaskStatus.Completed);
@@ -94,20 +117,27 @@ public class WarehouseController : ControllerBase
         if (activeTask != null)
         {
             if (activeTask.IsLocked && !User.IsInRole("Admin"))
+            {
                 return Conflict("A megkezdett feladat futárját a raktáros nem módosíthatja.");
+            }
             return Conflict("A csomaghoz már tartozik aktív futárfeladat.");
         }
 
         if (package.CurrentStatus != PackageStatus.PreBooked || package.CourierId != null)
+        {
             return Conflict("Csak kiosztatlan, előjegyzett csomag rendelhető felvételre.");
+        }
 
         string? capacityError = await CourierCapacityHelper.GetAssignmentError(_context, courier.Id, package.Size);
 
-        if (capacityError != null) return Conflict(capacityError);
+        if (capacityError != null)
+        {
+            return Conflict(capacityError);
+        }
 
         DateTime now = DateTime.UtcNow;
 
-        _packageService.AssignPackage(package, courier.Id, CourierTaskType.Pickup, now);
+        _packageService.AssignPackage(package, courier.Id, CourierTaskType.Pickup, now, currentUserId);
 
         await _context.SaveChangesAsync();
 
@@ -120,45 +150,79 @@ public class WarehouseController : ControllerBase
     [HttpPut("{packageid}/reassigncourier")]
     public async Task<IActionResult> ReassignCourier(int packageid, [FromBody] PackageDTO dto)
     {
-        if (dto.CourierId == null) return BadRequest("Adj meg egy érvényes futárazonosítót!");
+        int? currentUserId = await _packageService.GetCurrentUserId(User);
+        if (currentUserId == null)
+        {
+            return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
+        }
+
+        if (dto.CourierId == null)
+        {
+            return BadRequest("Adj meg egy érvényes futárazonosítót!");
+        }
         await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var result = await _packageService.GetPackageAndCourier(packageid, dto.CourierId.Value);
-        if (result.Error != null) return NotFound(result.Error);
+        if (result.Error != null)
+        {
+            return NotFound(result.Error);
+        }
 
         var package = result.Package!;
         var courier = result.Courier!;
 
+        if (package.IsArchived)
+        {
+            return Conflict("Archivált csomag futárja nem módosítható.");
+        }
         if (courier.Role != UserRole.Courier || !courier.IsActive)
+        {
             return BadRequest("Csak aktív futár választható!");
+        }
 
         var tasks = await _context.CourierTasks
             .Where(task => task.PackageId == packageid && task.Status != CourierTaskStatus.Completed).ToListAsync();
 
-        if (tasks.Count == 0) return NotFound("Nincs átrendelhető feladat.");
-        if (tasks.Count != 1) return Conflict("A csomaghoz több aktív feladat tartozik.");
+        if (tasks.Count == 0)
+        {
+            return NotFound("Nincs átrendelhető feladat.");
+        }
+        if (tasks.Count != 1)
+        {
+            return Conflict("A csomaghoz több aktív feladat tartozik.");
+        }
 
-        var task = tasks[0];
+        var courierTask = tasks[0];
 
-        if (task.IsLocked || task.Status != CourierTaskStatus.Assigned)
+        if (courierTask.IsLocked || courierTask.Status != CourierTaskStatus.Assigned)
+        {
             return Conflict("A megkezdett feladat ezen a végponton már nem rendelhető át.");
+        }
 
-        bool pickup = task.TaskType == CourierTaskType.Pickup && package.CurrentStatus == PackageStatus.AssignedForPickup;
-        bool delivery = task.TaskType == CourierTaskType.Delivery && package.CurrentStatus == PackageStatus.AssignedForDelivery;
+        bool pickup = courierTask.TaskType == CourierTaskType.Pickup && package.CurrentStatus == PackageStatus.AssignedForPickup;
+        bool delivery = courierTask.TaskType == CourierTaskType.Delivery && package.CurrentStatus == PackageStatus.AssignedForDelivery;
 
-        if ((!pickup && !delivery) || package.CourierId != task.CourierId)
+        if ((!pickup && !delivery) || package.CourierId != courierTask.CourierId)
+        {
             return Conflict("A csomag és a futárfeladat adatai nem egyeznek.");
+        }
 
-        if (task.CourierId == courier.Id) return Conflict("A csomag már ehhez a futárhoz tartozik.");
+        if (courierTask.CourierId == courier.Id)
+        {
+            return Conflict("A csomag már ehhez a futárhoz tartozik.");
+        }
 
         string? capacityError = await CourierCapacityHelper.GetAssignmentError(_context, courier.Id, package.Size);
 
-        if (capacityError != null) return Conflict(capacityError);
+        if (capacityError != null)
+        {
+            return Conflict(capacityError);
+        }
 
         DateTime now = DateTime.UtcNow;
-        task.CourierId = courier.Id;
-        task.AssignmentTime = now;
+        courierTask.CourierId = courier.Id;
+        courierTask.AssignmentTime = now;
         package.CourierId = courier.Id;
-        _packageService.SetPackageStatus(package, package.CurrentStatus, courier.Id, now);
+        _packageService.SetPackageStatus(package, package.CurrentStatus, courier.Id, now, currentUserId);
 
         await _context.SaveChangesAsync();
 
@@ -171,44 +235,93 @@ public class WarehouseController : ControllerBase
     [HttpPut("{packageid}/receivetowarehouse")]
     public async Task<IActionResult> ReceiveToWarehouse(int packageid, [FromBody] PackageDTO dto)
     {
-        if (dto.CourierId == null) return BadRequest("Adj meg egy érvényes futárazonosítót!");
-        if (_warehouseCapacity <= 0) return Problem("A raktár kapacitása nincs megfelelően beállítva.");
+        int? currentUserId = await _packageService.GetCurrentUserId(User);
+        if (currentUserId == null)
+        {
+            return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
+        }
+
+        if (dto.CourierId == null)
+        {
+            return BadRequest("Adj meg egy érvényes futárazonosítót!");
+        }
+        if (_warehouseCapacity <= 0)
+        {
+            return Problem("A raktár kapacitása nincs megfelelően beállítva.");
+        }
         await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var result = await _packageService.GetPackageAndCourier(packageid, dto.CourierId.Value);
-        if (result.Error != null) return NotFound(result.Error);
+        if (result.Error != null)
+        {
+            return NotFound(result.Error);
+        }
 
         var package = result.Package!;
         var courier = result.Courier!;
 
-        var couriertask = await _context.CourierTasks.FirstOrDefaultAsync(task =>
-            task.CourierId == dto.CourierId && task.PackageId == packageid &&
-            task.TaskType == CourierTaskType.Pickup && task.Status == CourierTaskStatus.InProgress);
-
-        if (couriertask == null) return NotFound("A folyamatban lévő felvételi feladat nem található!");
-
-        if (package.CurrentStatus != PackageStatus.InTransitToWarehouse || package.CourierId != courier.Id)
-            return Conflict("Csak az adott futár által felvett, raktárba tartó csomag vételezhető be.");
+        if (package.IsArchived)
+        {
+            return Conflict("Archivált csomag nem vételezhető be.");
+        }
+        var tasks = await _context.CourierTasks.Where(task =>
+            task.PackageId == packageid && task.Status != CourierTaskStatus.Completed).ToListAsync();
+        if (tasks.Count == 0)
+        {
+            return NotFound("A folyamatban lévő beszállítási feladat nem található!");
+        }
+        if (tasks.Count != 1)
+        {
+            return Conflict("A csomaghoz több aktív feladat tartozik.");
+        }
+        var courierTask = tasks[0];
+        bool pickup = courierTask.TaskType == CourierTaskType.Pickup && courierTask.Result == null;
+        bool returned = courierTask.TaskType == CourierTaskType.Delivery && courierTask.Result == CourierTaskResult.Failed;
+        if ((!pickup && !returned) || courierTask.Status != CourierTaskStatus.InProgress || !courierTask.IsLocked ||
+            courierTask.CourierId != courier.Id || package.CurrentStatus != PackageStatus.InTransitToWarehouse ||
+            package.CourierId != courier.Id)
+        {
+            return Conflict("Csak az adott futár raktárba tartó felvétele vagy sikertelen kézbesítése vételezhető be.");
+        }
+        if (returned && package.IsPaid)
+        {
+            return Conflict("Kifizetett csomag nem vételezhető vissza sikertelen kézbesítésként.");
+        }
 
         var sizes = await _context.Packages.AsNoTracking()
-            .Where(p => p.CurrentStatus == PackageStatus.AtWarehouse || p.CurrentStatus == PackageStatus.AssignedForDelivery)
-            .Select(p => p.Size).ToListAsync();
+            .Where(storedPackage => !storedPackage.IsArchived &&
+                (storedPackage.CurrentStatus == PackageStatus.AtWarehouse || storedPackage.CurrentStatus == PackageStatus.AssignedForDelivery))
+            .Select(storedPackage => storedPackage.Size).ToListAsync();
 
         int usedCapacity = PackageSizeHelper.GetSpace(package.Size);
 
-        if (usedCapacity == 0) return Conflict("A beérkező csomag mérete nem S, M vagy L.");
+        if (usedCapacity == 0)
+        {
+            return Conflict("A beérkező csomag mérete nem S, M vagy L.");
+        }
 
         int? warehouseSpace = PackageSizeHelper.GetTotalSpace(sizes);
-        if (warehouseSpace == null) return Conflict("A raktárban ismeretlen méretű csomag található. Előbb javítani kell az adatát.");
+        if (warehouseSpace == null)
+        {
+            return Conflict("A raktárban ismeretlen méretű csomag található. Előbb javítani kell az adatát.");
+        }
         usedCapacity += warehouseSpace.Value;
 
-        if (usedCapacity > _warehouseCapacity) return Conflict("Nincs elegendő hely a raktárban.");
+        if (usedCapacity > _warehouseCapacity)
+        {
+            return Conflict("Nincs elegendő hely a raktárban.");
+        }
 
         DateTime now = DateTime.UtcNow;
-        couriertask.Status = CourierTaskStatus.Completed;
-        couriertask.IsLocked = true;
+        courierTask.Status = CourierTaskStatus.Completed;
+        courierTask.IsLocked = true;
+        courierTask.Result = returned ? CourierTaskResult.Failed : CourierTaskResult.Succeeded;
+        courierTask.CompletedAt = now;
         package.CourierId = null;
 
-        _packageService.SetPackageStatus(package, PackageStatus.AtWarehouse, courier.Id, now);
+        string description = returned
+            ? "A sikertelen kézbesítés után visszaérkezett csomagot a raktár bevételezte."
+            : "A raktár bevételezte a csomagot.";
+        _packageService.SetPackageStatus(package, PackageStatus.AtWarehouse, courier.Id, now, currentUserId, description);
         _context.WarehouseLogs.Add(new WarehouseLog
         {
             Date = now, PackageCount = sizes.Count + 1,
@@ -226,31 +339,60 @@ public class WarehouseController : ControllerBase
     [HttpPut("{packageid}/assignfordelivery")]
     public async Task<IActionResult> Delivery(int packageid, [FromBody] PackageDTO dto)
     {
-        if (dto.CourierId == null) return BadRequest("Adj meg egy érvényes futárazonosítót!");
+        int? currentUserId = await _packageService.GetCurrentUserId(User);
+        if (currentUserId == null)
+        {
+            return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
+        }
+
+        if (dto.CourierId == null)
+        {
+            return BadRequest("Adj meg egy érvényes futárazonosítót!");
+        }
         await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var result = await _packageService.GetPackageAndCourier(packageid, dto.CourierId.Value);
-        if (result.Error != null) return NotFound(result.Error);
+        if (result.Error != null)
+        {
+            return NotFound(result.Error);
+        }
 
         var package = result.Package!;
         var courier = result.Courier!;
-        if (courier.Role != UserRole.Courier) return BadRequest("A kiválasztott felhasználó nem futár!");
-        if (!courier.IsActive) return BadRequest("Inaktív futárhoz nem rendelhető új feladat!");
+        if (package.IsArchived)
+        {
+            return Conflict("Archivált csomag nem osztható ki.");
+        }
+        if (courier.Role != UserRole.Courier)
+        {
+            return BadRequest("A kiválasztott felhasználó nem futár!");
+        }
+        if (!courier.IsActive)
+        {
+            return BadRequest("Inaktív futárhoz nem rendelhető új feladat!");
+        }
 
         var activeTask = await _context.CourierTasks.FirstOrDefaultAsync(task =>
             task.PackageId == packageid && task.Status != CourierTaskStatus.Completed);
         if (activeTask != null)
         {
             if (activeTask.IsLocked && !User.IsInRole("Admin"))
+            {
                 return Conflict("A megkezdett feladat futárját a raktáros nem módosíthatja.");
+            }
             return Conflict("A csomaghoz már tartozik aktív futárfeladat.");
         }
         if (package.CurrentStatus != PackageStatus.AtWarehouse || package.CourierId != null)
+        {
             return Conflict("Csak kiosztatlan, raktárban lévő csomag rendelhető kiszállításra.");
+        }
         string? capacityError = await CourierCapacityHelper.GetAssignmentError(_context, courier.Id, package.Size);
-        if (capacityError != null) return Conflict(capacityError);
+        if (capacityError != null)
+        {
+            return Conflict(capacityError);
+        }
 
         DateTime now = DateTime.UtcNow;
-        _packageService.AssignPackage(package, courier.Id, CourierTaskType.Delivery, now);
+        _packageService.AssignPackage(package, courier.Id, CourierTaskType.Delivery, now, currentUserId);
 
         await _context.SaveChangesAsync();
 
@@ -264,17 +406,23 @@ public class WarehouseController : ControllerBase
     [ProducesResponseType(typeof(DeliveryAssignmentResultDTO), StatusCodes.Status200OK)]
     public async Task<IActionResult> AssignDeliveriesAutomatically()
     {
+        int? currentUserId = await _packageService.GetCurrentUserId(User);
+        if (currentUserId == null)
+        {
+            return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
+        }
+
         for (int attempt = 0; attempt < 3; attempt++)
         {
             await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
                 var packages = await _context.Packages
-                    .Where(package => package.CurrentStatus == PackageStatus.AtWarehouse && package.CourierId == null &&
+                    .Where(package => !package.IsArchived && package.CurrentStatus == PackageStatus.AtWarehouse && package.CourierId == null &&
                         !package.CourierTasks.Any(task => task.Status != CourierTaskStatus.Completed))
                     .OrderBy(package => package.CreatedAt).ThenBy(package => package.Id).ToListAsync();
                 var cars = await _context.CourierCars.AsNoTracking()
-                    .Where(car => car.Courier != null && car.Courier.IsActive && car.Courier.Role == UserRole.Courier)
+                    .Where(car => car.IsActive && car.Courier != null && car.Courier.IsActive && car.Courier.Role == UserRole.Courier)
                     .OrderBy(car => car.Id).ToListAsync();
                 var result = new DeliveryAssignmentResultDTO();
 
@@ -283,19 +431,32 @@ public class WarehouseController : ControllerBase
                     int courierId = car.CourierId!.Value;
                     int? usedSpace = await CourierCapacityHelper.GetUsedSpace(_context, courierId);
 
-                    if (usedSpace == null) continue;
+                    if (usedSpace == null)
+                    {
+                        continue;
+                    }
                     int freeSpace = car.Capacity - usedSpace.Value;
 
-                    if (freeSpace <= 0) continue;
+                    if (freeSpace <= 0)
+                    {
+                        continue;
+                    }
 
                     foreach (var package in packages)
                     {
-                        if (package.CourierId != null) continue;
+                        if (package.CourierId != null)
+                        {
+                            continue;
+                        }
                         int requiredSpace = PackageSizeHelper.GetSpace(package.Size);
-                        if (requiredSpace == 0 || requiredSpace > freeSpace) continue;
+                        if (requiredSpace == 0 || requiredSpace > freeSpace)
+                        {
+                            continue;
+                        }
 
                         DateTime now = DateTime.UtcNow;
-                        _packageService.AssignPackage(package, courierId, CourierTaskType.Delivery, now);
+                        _packageService.AssignPackage(package, courierId, CourierTaskType.Delivery, now,
+                            currentUserId);
 
                         await _context.SaveChangesAsync();
 
@@ -304,7 +465,10 @@ public class WarehouseController : ControllerBase
                         {
                             Id = package.Id, TrackingNumber = package.TrackingNumber, CourierId = courierId
                         });
-                        if (freeSpace == 0) break;
+                        if (freeSpace == 0)
+                        {
+                            break;
+                        }
                     }
                 }
 
@@ -333,32 +497,36 @@ public class WarehouseController : ControllerBase
 
     private Task<List<PackageDTO>> GetWarehousePackageList(IQueryable<Package> packages)
     {
-        return packages.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id)
-            .Select(p => new PackageDTO
+        return packages.OrderBy(package => package.CreatedAt).ThenBy(package => package.Id)
+            .Select(package => new PackageDTO
             {
-                Id = p.Id,
-                TrackingNumber = p.TrackingNumber,
-                SenderName = p.SenderName,
-                SenderAddress = p.SenderAddress,
-                RecipientName = p.RecipientName,
-                RecipientAddress = p.RecipientAddress,
-                Weight = p.Weight,
-                Size = p.Size,
-                CurrentStatus = p.CurrentStatus,
-                CourierId = p.CourierId,
-                CanReassign = p.CourierId != null &&
-                    p.CourierTasks.Count(task => task.Status != CourierTaskStatus.Completed) == 1 &&
-                    p.CourierTasks.Any(task => task.CourierId == p.CourierId &&
+                Id = package.Id,
+                TrackingNumber = package.TrackingNumber,
+                SenderName = package.SenderName,
+                SenderAddress = package.SenderAddress,
+                RecipientName = package.RecipientName,
+                RecipientAddress = package.RecipientAddress,
+                Weight = package.Weight,
+                Size = package.Size,
+                CurrentStatus = package.CurrentStatus,
+                CourierId = package.CourierId,
+                CanReassign = package.CourierId != null &&
+                    package.CourierTasks.Count(task => task.Status != CourierTaskStatus.Completed) == 1 &&
+                    package.CourierTasks.Any(task => task.CourierId == package.CourierId &&
                         task.Status == CourierTaskStatus.Assigned && !task.IsLocked &&
-                        ((task.TaskType == CourierTaskType.Pickup && p.CurrentStatus == PackageStatus.AssignedForPickup) ||
-                         (task.TaskType == CourierTaskType.Delivery && p.CurrentStatus == PackageStatus.AssignedForDelivery))),
-                CanReceive = p.CurrentStatus == PackageStatus.InTransitToWarehouse && p.CourierId != null &&
-                    p.CourierTasks.Count(task => task.Status != CourierTaskStatus.Completed) == 1 &&
-                    p.CourierTasks.Any(task => task.CourierId == p.CourierId &&
-                        task.TaskType == CourierTaskType.Pickup && task.Status == CourierTaskStatus.InProgress),
-                PickupDate = p.PickupDate,
-                PickupSlot = p.PickupSlot,
-                CreatedAt = DateTime.SpecifyKind(p.CreatedAt, DateTimeKind.Utc)
+                        ((task.TaskType == CourierTaskType.Pickup && package.CurrentStatus == PackageStatus.AssignedForPickup) ||
+                         (task.TaskType == CourierTaskType.Delivery && package.CurrentStatus == PackageStatus.AssignedForDelivery))),
+                CanReceive = package.CurrentStatus == PackageStatus.InTransitToWarehouse && package.CourierId != null &&
+                    package.CourierTasks.Count(task => task.Status != CourierTaskStatus.Completed) == 1 &&
+                    package.CourierTasks.Any(task => task.CourierId == package.CourierId && task.IsLocked &&
+                        task.Status == CourierTaskStatus.InProgress &&
+                        ((task.TaskType == CourierTaskType.Pickup && task.Result == null) ||
+                         (task.TaskType == CourierTaskType.Delivery && task.Result == CourierTaskResult.Failed))),
+                ShippingCost = package.ShippingCost,
+                IsPaid = package.IsPaid,
+                PickupDate = package.PickupDate,
+                PickupSlot = package.PickupSlot,
+                CreatedAt = DateTime.SpecifyKind(package.CreatedAt, DateTimeKind.Utc)
             }).ToListAsync();
     }
 }

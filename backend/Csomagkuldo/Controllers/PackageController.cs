@@ -40,28 +40,42 @@ public class PackageController : ControllerBase
             return ValidationProblem(ModelState);
         }
 
-        int? senderId = null;
+        int? currentUserId = null;
         if (Request.Headers.ContainsKey("Authorization"))
         {
             var authentication = await HttpContext.AuthenticateAsync(JwtBearerDefaults.AuthenticationScheme);
-            if (!authentication.Succeeded ||
-                !int.TryParse(authentication.Principal?.FindFirst("id")?.Value, out int userId) ||
-                !await _context.Users.AnyAsync(user => user.Id == userId))
+            if (!authentication.Succeeded || authentication.Principal == null)
             {
                 return Unauthorized("A bejelentkezés lejárt vagy érvénytelen. Jelentkezz be újra!");
             }
-            senderId = userId;
+
+            currentUserId = await _packageService.GetCurrentUserId(authentication.Principal);
+            if (currentUserId == null)
+            {
+                return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
+            }
         }
 
-        string recipientEmail = dto.RecipientEmail!.Trim().ToUpperInvariant();
-        string recipientAddress = dto.RecipientAddress!.Trim().ToUpperInvariant();
-        var recipientIds = await _context.Users
-            .Where(user => user.Email != null && user.Email.Trim().ToUpper() == recipientEmail &&
-                user.Address.Trim().ToUpper() == recipientAddress)
-            .Select(user => user.Id).Take(2).ToListAsync();
-        if (recipientIds.Count > 1)
-            return BadRequest("A címzett e-mail-címével és címével több felhasználó található. Ellenőrizd az adatokat!");
-        int? recipientId = recipientIds.Count == 1 ? recipientIds[0] : null;
+        int? senderId = currentUserId;
+        if (dto.OnBehalfOfCustomer == true)
+        {
+            if (!User.IsInRole("WarehouseOperator") && !User.IsInRole("Admin"))
+            {
+                return Forbid();
+            }
+
+            senderId = dto.SenderId;
+            if (senderId != null && !await _context.Users.AnyAsync(user => user.Id == senderId && user.IsActive))
+            {
+                return BadRequest("A kiválasztott feladó nem található vagy inaktív.");
+            }
+        }
+
+        var recipient = await _packageService.FindRecipient(dto.RecipientEmail!, dto.RecipientAddress!);
+        if (recipient.Error != null)
+        {
+            return BadRequest(recipient.Error);
+        }
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -75,7 +89,8 @@ public class PackageController : ControllerBase
                 {
                     TrackingNumber = Guid.NewGuid().ToString(),
                     SenderId = senderId,
-                    RecipientId = recipientId,
+                    CreatedByUserId = currentUserId,
+                    RecipientId = recipient.RecipientId,
                     SenderName = dto.SenderName!.Trim(),
                     SenderAddress = dto.SenderAddress!.Trim(),
                     SenderPhoneNumber = dto.SenderPhoneNumber!.Trim(),
@@ -98,6 +113,7 @@ public class PackageController : ControllerBase
                 package.StatusHistory.Add(new PackageStatusHistory
                 {
                     Status = PackageStatus.PreBooked,
+                    ChangedByUserId = currentUserId,
                     ChangedAt = now
                 });
                 _context.Packages.Add(package);
@@ -107,9 +123,11 @@ public class PackageController : ControllerBase
                     await CourierCapacityHelper.GetAssignmentError(_context, courierId.Value, package.Size) == null)
                 {
                     DateTime assignedAt = DateTime.UtcNow;
-                    _packageService.AssignPackage(package, courierId.Value, CourierTaskType.Pickup, assignedAt);
+                    _packageService.AssignPackage(package, courierId.Value, CourierTaskType.Pickup, assignedAt,
+                        currentUserId);
                 }
 
+                byte[] label = PackageLabelPdf.Create(package);
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
                 return CreatedAtAction(nameof(Track), new { trackingNumber = package.TrackingNumber }, new PackageDTO
@@ -118,7 +136,8 @@ public class PackageController : ControllerBase
                     CurrentStatus = package.CurrentStatus,
                     CreatedAt = package.CreatedAt,
                     ShippingCost = shippingCost,
-                    IsPaid = false
+                    IsPaid = false,
+                    LabelPdf = Convert.ToBase64String(label)
                 });
             }
             catch (Exception exception) when (exception.GetBaseException() is SqlException sql && sql.Number == 1205)
@@ -155,6 +174,7 @@ public class PackageController : ControllerBase
             .Select(item => new PackageStatusDTO
             {
                 Status = item.Status,
+                Description = item.Description,
                 ChangedAt = DateTime.SpecifyKind(item.ChangedAt, DateTimeKind.Utc)
             })
             .ToListAsync();
@@ -182,7 +202,7 @@ public class PackageController : ControllerBase
             return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
 
         var packages = _context.Packages.AsNoTracking().Where(package => package.SenderId == userId);
-        var result = await GetMyPackageList(packages, history);
+        var result = await GetMyPackageList(packages, history, userId);
         return Ok(result);
     }
 
@@ -195,8 +215,118 @@ public class PackageController : ControllerBase
             return Unauthorized("A bejelentkezés érvénytelen. Jelentkezz be újra!");
 
         var packages = _context.Packages.AsNoTracking().Where(package => package.RecipientId == userId);
-        var result = await GetMyPackageList(packages, history);
+        var result = await GetMyPackageList(packages, history, userId);
         return Ok(result);
+    }
+
+    [Authorize]
+    [HttpPut("{id:int}")]
+    public async Task<IActionResult> Update(int id, PackageDTO dto)
+    {
+        int? userId = await _packageService.GetCurrentUserId(User);
+        if (userId == null)
+        {
+            return Unauthorized("Jelentkezz be újra!");
+        }
+        if (!ValidatePackageCreation(dto))
+        {
+            return ValidationProblem(ModelState);
+        }
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var package = await _context.Packages.Include(item => item.CourierTasks).FirstOrDefaultAsync(item => item.Id == id);
+        if (package == null)
+        {
+            return NotFound("A csomag nem található.");
+        }
+        if (package.SenderId != userId)
+        {
+            return Forbid();
+        }
+
+        DateTime today = DateRangeHelper.ToLocalDate(DateTime.UtcNow);
+        bool validStatus = package.CurrentStatus == PackageStatus.PreBooked || package.CurrentStatus == PackageStatus.AssignedForPickup;
+        bool started = package.CourierTasks.Any(task => task.StartedAt != null || task.IsLocked);
+        if (package.IsArchived || !validStatus || package.PickupDate.Date <= today || started)
+        {
+            return Conflict("A csomag csak a felvételt megelőző naptári nap végéig és a futár indulásáig módosítható.");
+        }
+        if (!BookingRules.IsValidPickupDate(DateOnly.FromDateTime(dto.PickupDate!.Value), DateTime.UtcNow))
+        {
+            return BadRequest("Az új felvételi nap legkorábban holnap lehet.");
+        }
+
+        if (package.CourierId != null)
+        {
+            var car = await _context.CourierCars.AsNoTracking()
+                .FirstOrDefaultAsync(item => item.CourierId == package.CourierId && item.IsActive);
+            int? usedSpace = await CourierCapacityHelper.GetUsedSpace(_context, package.CourierId.Value);
+            if (car == null || usedSpace == null)
+            {
+                return Conflict("A futár autója vagy a helyfoglalása nem ellenőrizhető.");
+            }
+            int availableSpace = car.Capacity - usedSpace.Value + PackageSizeHelper.GetSpace(package.Size);
+            if (PackageSizeHelper.GetSpace(dto.Size!) > availableSpace)
+            {
+                return Conflict("Az új csomagméret már nem fér el a kijelölt futár autójában.");
+            }
+        }
+
+        var recipient = await _packageService.FindRecipient(dto.RecipientEmail!, dto.RecipientAddress!, package);
+        if (recipient.Error != null)
+        {
+            return BadRequest(recipient.Error);
+        }
+        if (!package.IsPaid && (package.Size != dto.Size || package.ShippingCost == null))
+        {
+            var fee = await _context.ShippingFees.SingleOrDefaultAsync(item => item.MaxSize == dto.Size);
+            if (fee == null)
+            {
+                return Conflict("Az új mérethez nincs beállítva szállítási díj.");
+            }
+            package.ShippingFeeId = fee.Id;
+            package.ShippingCost = fee.RegisteredPrice;
+        }
+
+        package.SenderName = dto.SenderName!.Trim();
+        package.SenderAddress = dto.SenderAddress!.Trim();
+        package.SenderPhoneNumber = dto.SenderPhoneNumber!.Trim();
+        package.RecipientName = dto.RecipientName!.Trim();
+        package.RecipientAddress = dto.RecipientAddress!.Trim();
+        package.RecipientEmail = dto.RecipientEmail!.Trim();
+        package.RecipientPhoneNumber = dto.RecipientPhoneNumber!.Trim();
+        package.RecipientId = recipient.RecipientId;
+        package.Size = dto.Size!;
+        package.Weight = dto.Weight!.Value;
+        package.Value = dto.Value!.Value;
+        package.PickupDate = dto.PickupDate.Value.Date;
+        package.PickupSlot = dto.PickupSlot;
+        _packageService.SetPackageStatus(package, package.CurrentStatus, package.CourierId, DateTime.UtcNow,
+            userId, "A feladó módosította az előjegyzést.");
+        await _context.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return Ok("A csomag adatai módosultak.");
+    }
+
+    [Authorize]
+    [HttpGet("{id:int}/label")]
+    public async Task<IActionResult> DownloadLabel(int id)
+    {
+        int? userId = await _packageService.GetCurrentUserId(User);
+        if (userId == null)
+        {
+            return Unauthorized("Jelentkezz be újra!");
+        }
+        var package = await _context.Packages.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id);
+        if (package == null)
+        {
+            return NotFound("A csomag nem található.");
+        }
+        if (!User.IsInRole("Admin") && package.SenderId != userId && package.RecipientId != userId)
+        {
+            return Forbid();
+        }
+        return File(PackageLabelPdf.Create(package), "application/pdf", "csomag-" + package.TrackingNumber + ".pdf");
     }
 
     private async Task<int?> FindAvailableCourier(string size)
@@ -204,7 +334,7 @@ public class PackageController : ControllerBase
         int requiredSpace = PackageSizeHelper.GetSpace(size);
 
         var cars = await _context.CourierCars.AsNoTracking()
-            .Where(car => car.Courier != null && car.Courier.IsActive && car.Courier.Role == UserRole.Courier)
+            .Where(car => car.IsActive && car.Courier != null && car.Courier.IsActive && car.Courier.Role == UserRole.Courier)
             .OrderBy(car => car.CourierId).ToListAsync();
 
         int? selectedCourierId = null;
@@ -227,8 +357,9 @@ public class PackageController : ControllerBase
         return selectedCourierId;
     }
 
-    private Task<List<PackageDTO>> GetMyPackageList(IQueryable<Package> packages, bool history)
+    private Task<List<PackageDTO>> GetMyPackageList(IQueryable<Package> packages, bool history, int userId)
     {
+        DateTime today = DateRangeHelper.ToLocalDate(DateTime.UtcNow);
         if (history) packages = packages.Where(package => package.CurrentStatus == PackageStatus.Delivered);
         else packages = packages.Where(package => package.CurrentStatus != PackageStatus.Delivered);
 
@@ -237,12 +368,22 @@ public class PackageController : ControllerBase
             {
                 Id = package.Id,
                 TrackingNumber = package.TrackingNumber,
+                SenderId = package.SenderId,
+                RecipientId = package.RecipientId,
                 SenderName = package.SenderName,
                 SenderAddress = package.SenderAddress,
+                SenderPhoneNumber = package.SenderPhoneNumber,
                 RecipientName = package.RecipientName,
                 RecipientAddress = package.RecipientAddress,
+                RecipientPhoneNumber = package.RecipientPhoneNumber,
+                RecipientEmail = package.RecipientEmail,
                 Size = package.Size,
                 Weight = package.Weight,
+                Value = package.Value,
+                IsArchived = package.IsArchived,
+                CanEdit = package.SenderId == userId && !package.IsArchived && package.PickupDate > today &&
+                    (package.CurrentStatus == PackageStatus.PreBooked || package.CurrentStatus == PackageStatus.AssignedForPickup) &&
+                    !package.CourierTasks.Any(task => task.StartedAt != null || task.IsLocked),
                 ShippingCost = package.ShippingCost,
                 IsPaid = package.IsPaid,
                 CurrentStatus = package.CurrentStatus,

@@ -1,44 +1,14 @@
-import { Alert, Box, IconButton, List, ListItem, ListItemText, Paper, Stack, Typography } from "@mui/material";
-import Close from "@mui/icons-material/Close";
+import { Alert, Button, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from "@mui/material";
 import { getCourierName } from "./warehouseHelpers";
 
 export default function AssignmentResult({ result, couriers, onClose }) {
-  return (
-    <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
-      <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-        <Typography component="h2" variant="h6">Kiosztás eredménye</Typography>
-        <IconButton aria-label="Kiosztási eredmény bezárása" onClick={onClose}><Close /></IconButton>
-      </Stack>
-      <Alert severity={result.assigned.length > 0 ? "success" : "info"} sx={{ mt: 1 }}>
-        Kiosztva: {result.assigned.length} csomag. Kiosztatlan maradt: {result.unassigned.length} csomag.
-      </Alert>
-      <Stack direction={{ xs: "column", md: "row" }} spacing={3} sx={{ mt: 2 }}>
-        {result.assigned.length > 0 && (
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography sx={{ fontWeight: 700 }}>Futárhoz rendelve</Typography>
-            <List dense>
-              {result.assigned.map((item) => (
-                <ListItem key={item.id} disableGutters>
-                  <ListItemText primary={item.trackingNumber} secondary={getCourierName(couriers, item.courierId)}
-                    sx={{ overflowWrap: "anywhere" }} />
-                </ListItem>
-              ))}
-            </List>
-          </Box>
-        )}
-        {result.unassigned.length > 0 && (
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography sx={{ fontWeight: 700 }}>Raktárosi döntésre vár</Typography>
-            <List dense>
-              {result.unassigned.map((item) => (
-                <ListItem key={item.id} disableGutters>
-                  <ListItemText primary={item.trackingNumber} secondary={item.reason} sx={{ overflowWrap: "anywhere" }} />
-                </ListItem>
-              ))}
-            </List>
-          </Box>
-        )}
-      </Stack>
-    </Paper>
-  );
+  return <Stack spacing={1}>
+    <Typography component="h2" variant="h6">Kiosztás eredménye</Typography>
+    <Alert severity="info">Kiosztva: {result.assigned.length} csomag. Kiosztatlan: {result.unassigned.length} csomag.</Alert>
+    <TableContainer><Table size="small" aria-label="Automatikus kiosztás eredménye">
+      <TableHead><TableRow><TableCell>Csomag</TableCell><TableCell>Futár / indok</TableCell></TableRow></TableHead>
+      <TableBody>{result.assigned.map((item) => <TableRow key={item.id}><TableCell>{item.trackingNumber}</TableCell><TableCell>{getCourierName(couriers, item.courierId)}</TableCell></TableRow>)}
+        {result.unassigned.map((item) => <TableRow key={item.id}><TableCell>{item.trackingNumber}</TableCell><TableCell>{item.reason}</TableCell></TableRow>)}</TableBody>
+    </Table></TableContainer><Button onClick={onClose}>Eredmény bezárása</Button>
+  </Stack>;
 }

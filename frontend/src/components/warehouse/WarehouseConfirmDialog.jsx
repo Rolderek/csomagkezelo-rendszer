@@ -4,7 +4,7 @@ import { getCourierName } from "./warehouseHelpers";
 export default function WarehouseConfirmDialog({ selection, couriers, waitingCount, busy, error, onClose, onConfirm }) {
   const automatic = selection.kind === "auto";
   return (
-    <Dialog open fullWidth maxWidth="sm" onClose={() => { if (!busy) onClose(); }} aria-labelledby="warehouse-confirm-title">
+    <Dialog open fullWidth maxWidth="sm" onClose={() => { if (!busy) { onClose(); } }} aria-labelledby="warehouse-confirm-title">
       <DialogTitle id="warehouse-confirm-title">{automatic ? "Automatikus kiszállításkiosztás" : "Bevételezés megerősítése"}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>

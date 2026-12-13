@@ -9,8 +9,11 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
 using System.Text.Json.Serialization;
+using Csomagkuldo.Helpers;
+using PdfSharp.Fonts;
 
 var builder = WebApplication.CreateBuilder(args);
+GlobalFontSettings.FontResolver = new LabelFontResolver();
 
 if (builder.Environment.IsDevelopment())
 {
@@ -46,6 +49,27 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
         NameClaimType = "id",
         RoleClaimType = "role"
+    };
+    options.Events = new JwtBearerEvents
+    {
+        OnTokenValidated = async context =>
+        {
+            if (!int.TryParse(context.Principal?.FindFirst("id")?.Value, out int userId) || userId <= 0)
+            {
+                context.Fail("Érvénytelen felhasználóazonosító.");
+                return;
+            }
+
+            var database = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+            var user = await database.Users.AsNoTracking().FirstOrDefaultAsync(item => item.Id == userId);
+            string? tokenRole = context.Principal?.FindFirst("role")?.Value;
+            string? tokenStamp = context.Principal?.FindFirst("securityStamp")?.Value;
+            if (user == null || !user.IsActive || user.Role.ToString() != tokenRole ||
+                string.IsNullOrWhiteSpace(tokenStamp) || tokenStamp != user.SecurityStamp)
+            {
+                context.Fail("A felhasználó vagy a szerepköre megváltozott. Jelentkezz be újra!");
+            }
+        }
     };
 });
 builder.Services.AddAuthorization();
@@ -88,5 +112,3 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 app.Run();
-
-public partial class Program { }

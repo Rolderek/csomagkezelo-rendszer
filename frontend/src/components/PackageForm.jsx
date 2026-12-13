@@ -1,333 +1,132 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
-import {
-  Alert,
-  Box,
-  Button,
-  IconButton,
-  MenuItem,
-  Paper,
-  Stack,
-  TextField,
-  Tooltip,
-  Typography,
-} from "@mui/material";
-import ContentCopy from "@mui/icons-material/ContentCopy";
-import Person from "@mui/icons-material/Person";
-import PersonPinCircle from "@mui/icons-material/PersonPinCircle";
-import Inventory2 from "@mui/icons-material/Inventory2";
-import LocalShipping from "@mui/icons-material/LocalShipping";
-
+import { Alert, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useAuth } from "../provider/AuthContext";
-import { endpoints, getData, postData } from "../api/apiCalls";
+import { getData, postData } from "../api/apiCalls";
+import PackageFields from "./PackageFields";
+import { packagePayload, packageValues } from "../utils/package";
+import { downloadPdf } from "../utils/download";
+import { money, userName } from "../utils/display";
 import dayjs from "../utils/dayjs";
 
-const getEarliestPickupDate = () =>
-  dayjs().tz("Europe/Budapest").add(1, "day").format("YYYY-MM-DD");
-
-const initialData = {
-  senderName: "",
-  senderAddress: "",
-  senderPhoneNumber: "",
-  recipientName: "",
-  recipientAddress: "",
-  recipientPhoneNumber: "",
-  recipientEmail: "",
-  value: "",
-  weight: "",
-  size: "M",
-  pickupDate: "",
-  pickupSlot: "09:00-12:00",
-};
-
-const SectionTitle = ({ icon, children }) => (
-  <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
-    {icon}
-    <Typography variant="h6" component="h2">
-      {children}
-    </Typography>
-  </Stack>
-);
-
-const PackageForm = () => {
-  const { isAuthenticated, user, setAlert } = useAuth();
-
-  const [data, setData] = useState(initialData);
-  const [fieldErrors, setFieldErrors] = useState({});
+export default function PackageForm() {
+  const { user, isAuthenticated, isAdmin, isWarehouseOperator } = useAuth();
+  const [values, setValues] = useState(() => packageValues());
+  const [onBehalf, setOnBehalf] = useState(false);
+  const [senderId, setSenderId] = useState("");
+  const [customers, setCustomers] = useState([]);
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [findingCustomers, setFindingCustomers] = useState(false);
+  const [errors, setErrors] = useState({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
-  const sendingRef = useRef(false);
+  const sending = useRef(false);
 
-  const userId = user?.id;
   useEffect(() => {
-    if (!isAuthenticated || !userId) return;
+    if (!isAuthenticated || !user.id || onBehalf) { return; }
     let cancelled = false;
-    getData(endpoints.getUserById + "/" + userId)
-      .then((profile) => {
-        if (cancelled) return;
-        setData((current) => ({
-          ...current,
-          senderName: (profile.lastName + " " + profile.firstName).trim(),
-          senderAddress: profile.address || "",
-          senderPhoneNumber: profile.phoneNumber || "",
-        }));
-      })
-      .catch(() => {
-        if (!cancelled) setError("A feladó adatait nem sikerült betölteni, töltsd ki kézzel!");
-      });
+    getData(`User/${user.id}`).then((profile) => {
+      if (!cancelled) {
+        setValues((current) => ({ ...current, senderName: userName(profile), senderAddress: profile.address || "",
+          senderPhoneNumber: profile.phoneNumber || "" }));
+      }
+    }).catch((failure) => { if (!cancelled) { setError(failure.message); } });
     return () => { cancelled = true; };
-  }, [isAuthenticated, userId]);
+  }, [isAuthenticated, user.id, onBehalf]);
 
-  const handleChange = (e) =>
-    setData({ ...data, [e.target.name]: e.target.value });
+  async function changeOnBehalf(event) {
+    const enabled = event.target.checked;
+    setOnBehalf(enabled);
+    setSenderId("");
+    setCustomerSearch("");
+    setValues((current) => ({ ...current, senderName: "", senderAddress: "", senderPhoneNumber: "" }));
+    if (enabled) {
+      await findCustomers("");
+    }
+  }
 
-  const validateForm = (data) => {
-    const errors = {};
-
-    if (!data.senderName.trim()) {
-      errors.senderName = "Feladó neve kötelező!";
-    }
-    if (!data.senderAddress.trim()) {
-      errors.senderAddress = "Feladó címe kötelező!";
-    }
-    if (!data.senderPhoneNumber.trim()) {
-      errors.senderPhoneNumber = "Feladó telefonszáma kötelező!";
-    }
-    if (!data.recipientName.trim()) {
-      errors.recipientName = "Címzett neve kötelező!";
-    }
-    if (!data.recipientAddress.trim()) {
-      errors.recipientAddress = "Címzett címe kötelező!";
-    }
-    if (!data.recipientPhoneNumber.trim()) {
-      errors.recipientPhoneNumber = "Címzett telefonszáma kötelező!";
-    }
-    if (!data.recipientEmail.trim()) {
-      errors.recipientEmail = "Címzett e-mail-címe kötelező!";
-    }
-    if (data.value === "") {
-      errors.value = "Csomag értéke kötelező!";
-    }
-    if (data.weight < 1 || data.weight > 30000) {
-      errors.weight = "A tömeg 1 és 30 000 gramm között legyen!";
-    }
-    if (!data.pickupDate) {
-      errors.pickupDate = "Felvétel napja kötelező!";
-    } else if (data.pickupDate < getEarliestPickupDate()) {
-      errors.pickupDate = "A felvétel legkorábban holnapra kérhető!";
-    }
-    return errors;
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (sendingRef.current) return;
-
-    const errors = validateForm(data);
-    setFieldErrors(errors);
+  async function findCustomers(search = customerSearch) {
+    setFindingCustomers(true);
     setError("");
-    if (Object.keys(errors).length > 0) return;
-
-    sendingRef.current = true;
-    setBusy(true);
     try {
-      const created = await postData(endpoints.createPackage, {
-        ...data,
-        value: Number(data.value),
-        weight: Number(data.weight),
+      const items = await getData("User/customers", { search: search.trim() });
+      setCustomers((current) => {
+        const selected = current.find((item) => item.id === Number(senderId));
+        return selected && !items.some((item) => item.id === selected.id) ? [selected, ...items] : items;
       });
-      setResult(created);
-    } catch (error) {
-      setError(error.message);
-      setFieldErrors(error.errors || {});
+    } catch (failure) { setError(failure.message); }
+    finally { setFindingCustomers(false); }
+  }
+
+  function chooseSender(event) {
+    const id = event.target.value;
+    setSenderId(id);
+    const customer = customers.find((item) => item.id === Number(id));
+    setValues((current) => ({ ...current, senderName: customer ? userName(customer) : "",
+      senderAddress: customer?.address || "", senderPhoneNumber: customer?.phoneNumber || "" }));
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (sending.current) { return; }
+    sending.current = true;
+    setBusy(true);
+    setError("");
+    setErrors({});
+    try {
+      setResult(await postData("Package", {
+        ...packagePayload(values), onBehalfOfCustomer: onBehalf,
+        ...(onBehalf ? { senderId: senderId ? Number(senderId) : null } : {}),
+      }));
+    } catch (failure) {
+      setError(failure.message);
+      setErrors(failure.errors || {});
     } finally {
-      sendingRef.current = false;
+      sending.current = false;
       setBusy(false);
     }
-  };
+  }
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(result.trackingNumber);
-      setAlert({
-        message: "Az azonosítót a vágólapra másoltuk.",
-        severity: "success",
-      });
-    } catch {
-      setAlert({
-        message:
-          "A másolás nem sikerült, jelöld ki és másold ki az azonosítót!",
-        severity: "error",
-      });
-    }
-  };
-
-  const handleNewPackage = () => setResult(null);
-
-  const fieldProps = (name) => ({
-    name,
-    value: data[name],
-    onChange: handleChange,
-    disabled: busy,
-    fullWidth: true,
-    error: !!fieldErrors[name],
-    helperText: fieldErrors[name],
-  });
+  if (result) {
+    return (
+      <Stack spacing={2}>
+        <Typography component="h1" variant="h5">Sikeres csomagelőjegyzés</Typography>
+        <TextField label="Csomagazonosító" value={result.trackingNumber} slotProps={{ input: { readOnly: true } }} />
+        <Typography>Szállítási díj: {money(result.shippingCost)}. A díjat a címzett kézbesítéskor fizeti.</Typography>
+        <Typography>A vendégcímkét most töltsd le. Személyes adatokat tartalmazó későbbi letöltéshez saját fiók vagy adminjog szükséges.</Typography>
+        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", gap: 1 }}>
+          {result.labelPdf && <Button variant="outlined" onClick={() => downloadPdf(result.labelPdf, `csomag-${result.trackingNumber}.pdf`)}>PDF-címke letöltése</Button>}
+          <Button component="a" href={`/?trackingNumber=${encodeURIComponent(result.trackingNumber)}`}>Csomag követése</Button>
+          <Button onClick={() => {
+            setResult(null);
+            setValues((current) => ({ ...packageValues(), senderName: current.senderName,
+              senderAddress: current.senderAddress, senderPhoneNumber: current.senderPhoneNumber }));
+          }}>Új csomag</Button>
+        </Stack>
+      </Stack>
+    );
+  }
 
   return (
-    <Paper sx={{ p: 4, my: 4 }}>
-      <Typography variant="h5" component="h1" gutterBottom align="center">
-        Csomag előjegyzése
-      </Typography>
-
-      {result ? (
-        <Stack spacing={2} sx={{ maxWidth: 520, mx: "auto", mt: 2 }}>
-          <Alert severity="success">
-            Sikeres előjegyzés! Őrizd meg a csomagazonosítót.
-          </Alert>
-          <Stack
-            direction="row"
-            spacing={1}
-            sx={{ alignItems: "center", justifyContent: "center" }}
-          >
-            <Typography variant="h6" component="p">
-              {result.trackingNumber}
-            </Typography>
-            <Tooltip title="Azonosító másolása">
-              <IconButton onClick={handleCopy} aria-label="Azonosító másolása">
-                <ContentCopy />
-              </IconButton>
-            </Tooltip>
-          </Stack>
-          <Button
-            component={Link}
-            variant="contained"
-            to={`/?trackingNumber=${result.trackingNumber}`}
-          >
-            Csomag követése
-          </Button>
-          <Button onClick={handleNewPackage}>Új csomag előjegyzése</Button>
+    <Stack component="form" onSubmit={submit} spacing={2} sx={{ maxWidth: 1000 }}>
+      <Typography component="h1" variant="h5">Csomagfeladás</Typography>
+      <Typography variant="body2">S: 1000 Ft, M: 2000 Ft, L: 4000 Ft. A felvétel legkorábban a következő napra kérhető.</Typography>
+      {!isAuthenticated && <Alert severity="info">Regisztráció nélkül is küldhetsz csomagot regisztráció nélküli címzettnek.</Alert>}
+      {error && <Alert severity="error">{error}</Alert>}
+      {(isAdmin || isWarehouseOperator) && <FormControlLabel label="Feladás ügyfél nevében" control={<Checkbox checked={onBehalf} onChange={changeOnBehalf} disabled={busy} />} />}
+      {onBehalf && <>
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+          <TextField label="Ügyfél neve vagy e-mail-címe" value={customerSearch} disabled={busy || findingCustomers} onChange={(event) => setCustomerSearch(event.target.value)} />
+          <Button type="button" disabled={busy || findingCustomers} onClick={() => findCustomers()}>Ügyfél keresése</Button>
         </Stack>
-      ) : (
-        <Box component="form" onSubmit={handleSubmit} noValidate>
-          {!isAuthenticated && (
-            <Typography align="center" color="text.secondary" sx={{ mb: 3 }}>
-              Vendégként is feladhatsz csomagot. Ha bejelentkezel, a feladás a
-              fiókodhoz kapcsolódik, és a feladó adatait automatikusan
-              kitöltjük.
-            </Typography>
-          )}
-
-          <Box
-            sx={{
-              display: "grid",
-              gridTemplateColumns: { xs: "1fr", md: "1fr 1.5fr 1fr" },
-              gap: 4,
-            }}
-          >
-            <Stack spacing={2}>
-              <SectionTitle icon={<Person color="primary" />}>
-                Feladó
-              </SectionTitle>
-              <TextField label="Feladó neve*" {...fieldProps("senderName")} />
-              <TextField
-                label="Feladó címe*"
-                {...fieldProps("senderAddress")}
-              />
-              <TextField
-                label="Feladó telefonszáma*"
-                type="tel"
-                {...fieldProps("senderPhoneNumber")}
-              />
-            </Stack>
-
-            <Stack spacing={2}>
-              <SectionTitle icon={<PersonPinCircle color="primary" />}>
-                Címzett
-              </SectionTitle>
-              <TextField
-                label="Címzett neve*"
-                {...fieldProps("recipientName")}
-              />
-              <TextField
-                label="Címzett címe*"
-                {...fieldProps("recipientAddress")}
-              />
-              <Stack direction="row" spacing={2}>
-                <TextField
-                  label="Címzett telefonszáma*"
-                  type="tel"
-                  {...fieldProps("recipientPhoneNumber")}
-                />
-                <TextField
-                  label="Címzett e-mail-címe*"
-                  type="email"
-                  {...fieldProps("recipientEmail")}
-                />
-              </Stack>
-            </Stack>
-
-            <Stack spacing={2}>
-              <SectionTitle icon={<Inventory2 color="primary" />}>
-                Csomag
-              </SectionTitle>
-              <TextField
-                label="Csomag értéke (Ft)*"
-                type="number"
-                {...fieldProps("value")}
-              />
-              <Stack direction="row" spacing={2}>
-                <TextField select label="Méret" {...fieldProps("size")}>
-                  <MenuItem value="S">S</MenuItem>
-                  <MenuItem value="M">M</MenuItem>
-                  <MenuItem value="L">L</MenuItem>
-                </TextField>
-                <TextField
-                  label="Tömeg (gramm)*"
-                  type="number"
-                  {...fieldProps("weight")}
-                />
-              </Stack>
-              <Stack direction="row" spacing={2}>
-                <TextField
-                  label="Felvétel napja*"
-                  type="date"
-                  {...fieldProps("pickupDate")}
-                  slotProps={{
-                    inputLabel: { shrink: true },
-                    htmlInput: { min: getEarliestPickupDate() },
-                  }}
-                />
-                <TextField select label="Idősáv" {...fieldProps("pickupSlot")}>
-                  <MenuItem value="09:00-12:00">09:00-12:00</MenuItem>
-                  <MenuItem value="12:00-16:00">12:00-16:00</MenuItem>
-                </TextField>
-              </Stack>
-            </Stack>
-          </Box>
-
-          {error && (
-            <Alert severity="error" sx={{ mt: 3 }}>
-              {error}
-            </Alert>
-          )}
-
-          <Box sx={{ textAlign: "center", mt: 3 }}>
-            <Button
-              type="submit"
-              variant="contained"
-              disabled={busy}
-              startIcon={<LocalShipping />}
-              sx={{ py: 1.5, px: 6 }}
-            >
-              {busy ? "Mentés folyamatban…" : "Csomag előjegyzése"}
-            </Button>
-          </Box>
-        </Box>
-      )}
-    </Paper>
+        <TextField select label="Feladó fiókja" value={senderId} onChange={chooseSender} disabled={busy || findingCustomers}>
+          <MenuItem value="">Vendég ügyfél – az adatokat kézzel adom meg</MenuItem>
+          {customers.map((customer) => <MenuItem key={customer.id} value={customer.id}>{userName(customer)} – {customer.email}</MenuItem>)}
+        </TextField>
+      </>}
+      <PackageFields values={values} onChange={setValues} errors={errors} disabled={busy}
+        minimumDate={dayjs().tz("Europe/Budapest").add(1, "day").format("YYYY-MM-DD")} />
+      <Button type="submit" variant="contained" disabled={busy}>{busy ? "Mentés…" : "Előjegyzés mentése"}</Button>
+    </Stack>
   );
-};
-
-export default PackageForm;
+}

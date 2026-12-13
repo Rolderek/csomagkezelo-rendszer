@@ -1,13 +1,7 @@
-import { Box, Container } from "@mui/material";
 import PackageForm from "../components/PackageForm";
+import { useAuth } from "../provider/AuthContext";
 
-const CreatePackage = () => {
-  return (
-    <Box>
-      <Container maxwidth="xl">
-        <PackageForm />
-      </Container>
-    </Box>
-  );
-};
-export default CreatePackage;
+export default function CreatePackage() {
+  const { token, user } = useAuth();
+  return <PackageForm key={`${token}:${user.id || "guest"}:${user.role}`} />;
+}

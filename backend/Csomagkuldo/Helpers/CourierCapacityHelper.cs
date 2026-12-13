@@ -10,7 +10,7 @@ public static class CourierCapacityHelper
     {
         int packageSpace = PackageSizeHelper.GetSpace(size);
         if (packageSpace == 0) return "A csomag mérete nem S, M vagy L.";
-        var car = await context.CourierCars.AsNoTracking().FirstOrDefaultAsync(car => car.CourierId == courierId);
+        var car = await context.CourierCars.AsNoTracking().FirstOrDefaultAsync(car => car.CourierId == courierId && car.IsActive);
         if (car == null) return "A futárhoz nincs autó rendelve.";
         int? usedSpace = await GetUsedSpace(context, courierId);
         if (usedSpace == null) return "Ismeretlen csomagméret miatt a helyfoglalás nem számítható ki.";

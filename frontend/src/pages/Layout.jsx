@@ -1,26 +1,17 @@
 import { Outlet } from "react-router";
-import { Box } from "@mui/material";
+import { Alert, Box, Container } from "@mui/material";
 import Nav from "../components/Nav";
-import CustomAlert from "../components/CustomAlert";
 import { useAuth } from "../provider/AuthContext";
 
-const Layout = () => {
+export default function Layout() {
   const { alert, setAlert } = useAuth();
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
+    <>
       <Nav />
-      <main>
-        <Outlet />
-      </main>
-      {alert && (
-        <CustomAlert
-          alert={alert}
-          setAlert={setAlert}
-          onClose={() => setAlert(null)}
-        />
-      )}
-    </Box>
+      <Container component="main" maxWidth="xl" sx={{ py: 3 }}>
+        {alert && <Alert severity={alert.severity} onClose={() => setAlert(null)} sx={{ mb: 2 }}>{alert.message}</Alert>}
+        <Box><Outlet /></Box>
+      </Container>
+    </>
   );
-};
-
-export default Layout;
+}
